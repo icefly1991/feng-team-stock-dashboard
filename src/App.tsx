@@ -20,7 +20,7 @@ type MetricKey =
   | 'distance_52w_high_pct'
   | 'distance_52w_low_pct'
   | 'position_52w_pct'
-  | 'since_nov2_return_pct'
+  | 'since_nov26_return_pct'
 type SummaryKey = 'watchlist_total' | 'today_up' | 'today_down'
 
 type Row = {
@@ -33,9 +33,9 @@ type Row = {
   distance_52w_high_pct: number
   distance_52w_low_pct?: number
   position_52w_pct?: number
-  since_nov2_return_pct?: number | null
-  since_nov2_low?: number | null
-  since_nov2_date?: string | null
+  since_nov26_return_pct?: number | null
+  since_nov26_low?: number | null
+  since_nov26_date?: string | null
 }
 
 type DashboardData = {
@@ -50,7 +50,7 @@ const metrics: { id: MetricKey; label: string }[] = [
   { id: 'distance_52w_high_pct', label: '距52周高点' },
   { id: 'distance_52w_low_pct', label: '距52周低点' },
   { id: 'position_52w_pct', label: '52周内位置' },
-  { id: 'since_nov2_return_pct', label: 'since 11/2' },
+  { id: 'since_nov26_return_pct', label: 'since 11/26' },
 ]
 
 const cards: { key: SummaryKey; label: string; note: string }[] = [
@@ -62,7 +62,7 @@ const cards: { key: SummaryKey; label: string; note: string }[] = [
 type SortKey = MetricKey | 'close' | 'today_return_pct'
 
 const metricText: Record<SortKey, string> = {
-  since_nov2_return_pct: 'since 11/2',
+  since_nov26_return_pct: 'since 11/26',
   close: '收盘价',
   today_return_pct: '今日涨跌幅',
   distance_ma250_pct: '距年线',
@@ -240,7 +240,7 @@ function App() {
             </div>
             <SectorFilter data={sectors.data} error={sectors.error} codes={current.rows.map(row => row.code)} value={sector} onChange={setSector} />
             <RiskCoverageNote />
-            <p className="mt-2 text-xs leading-5 text-slate-500">since 11/2：相对今年 11 月 2 日最低价的涨跌幅，括号为该日最低价，均随当前复权口径切换；当日无行情时显示 —，不顺延。</p>
+            <p className="mt-2 text-xs leading-5 text-slate-500">since 11/26：相对今年 11 月 26 日最低价的涨跌幅，括号为该日最低价，均随当前复权口径切换；当日无行情时显示 —，不顺延。</p>
             {!rows.length && <p className="py-5 text-center text-sm text-slate-400">没有符合板块筛选的股票</p>}
             <div role="table" aria-label="自选股指标总览" aria-rowcount={rows.length + 1} aria-colcount={12} className="stock-table watch-table mt-5 overflow-visible rounded-[1.5rem] border border-slate-200/70 bg-[linear-gradient(180deg,rgba(255,255,255,0.92),rgba(250,250,249,0.9))] shadow-[inset_0_1px_0_rgba(255,255,255,0.92)]">
               <div role="rowgroup" className="sticky top-0 z-40 rounded-t-[1.5rem] bg-[#fcfcfb] shadow-[0_10px_24px_rgba(15,23,42,0.06)]">
@@ -274,9 +274,9 @@ function App() {
                     {metrics.map(metric => (
                       <div role="cell" key={metric.id} className={`watch-number text-right text-[13px] font-medium tabular-nums ${sort.key === metric.id ? 'rounded-xl bg-sky-50/70 py-3' : ''}`}>
                         <span className={getActiveMetricTextClass(metric.id, row[metric.id])}>{formatMetric(metric.id, row[metric.id])}</span>
-                        {metric.id === 'since_nov2_return_pct' && (
-                          <span className="text-slate-500" title={row.since_nov2_date ? `基准交易日：${row.since_nov2_date}，当日最低价` : '暂无基准行情'}>
-                            {' '}({typeof row.since_nov2_low === 'number' && Number.isFinite(row.since_nov2_low) ? row.since_nov2_low.toFixed(2) : '—'})
+                        {metric.id === 'since_nov26_return_pct' && (
+                          <span className="text-slate-500" title={row.since_nov26_date ? `基准交易日：${row.since_nov26_date}，当日最低价` : '暂无基准行情'}>
+                            {' '}({typeof row.since_nov26_low === 'number' && Number.isFinite(row.since_nov26_low) ? row.since_nov26_low.toFixed(2) : '—'})
                           </span>
                         )}
                         {metric.id === 'position_52w_pct' && Number.isFinite(row[metric.id]) && (

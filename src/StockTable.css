@@ -62,7 +62,7 @@
 .watch-grid.stock-row > :nth-child(9)::before { content: "距52周高点"; }
 .watch-grid.stock-row > :nth-child(10)::before { content: "距52周低点"; }
 .watch-grid.stock-row > :nth-child(11)::before { content: "52周内位置"; }
-.watch-grid.stock-row > :nth-child(12)::before { content: "since 11/2"; }
+.watch-grid.stock-row > :nth-child(12)::before { content: "since 11/26"; }
 }
 
 .watch-grid.stock-row > .watch-number { padding-inline: 6px !important; }

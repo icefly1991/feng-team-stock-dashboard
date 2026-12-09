@@ -37,20 +37,20 @@ def build_metrics(frame: pd.DataFrame, year_start: str) -> dict[str, Any]:
 
 
 def build_since_november_metrics(ordered: pd.DataFrame, year_start: str) -> dict[str, Any]:
-    """Compare the latest close with the exact November 2 session's low."""
-    result = {"since_nov2_return_pct": None, "since_nov2_low": None, "since_nov2_date": None}
+    """Compare the latest close with the exact November 26 session's low."""
+    result = {"since_nov26_return_pct": None, "since_nov26_low": None, "since_nov26_date": None}
     year = year_start[:4]
-    sessions = ordered[ordered["trade_date"] == f"{year}1102"]
+    sessions = ordered[ordered["trade_date"] == f"{year}1126"]
     if sessions.empty:
         return result
     baseline = sessions.iloc[0]
-    result["since_nov2_date"] = str(baseline["trade_date"])
+    result["since_nov26_date"] = str(baseline["trade_date"])
     base_low = float(baseline["low"])
     close = float(ordered.iloc[-1]["close"])
     if math.isfinite(base_low) and base_low > 0:
-        result["since_nov2_low"] = round(base_low, 2)
+        result["since_nov26_low"] = round(base_low, 2)
     if math.isfinite(base_low) and base_low > 0 and math.isfinite(close) and close > 0:
-        result["since_nov2_return_pct"] = round(percent_change(close, base_low), 2)
+        result["since_nov26_return_pct"] = round(percent_change(close, base_low), 2)
     return result
 
 

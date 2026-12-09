@@ -1,10 +1,10 @@
 # Metric Definitions
 
-## Watchlist since November 2 low (DATA-035 / UI-041)
+## Watchlist since November 26 low (DATA-036 / UI-042; CR-028 / ADR-022)
 
-- Select exactly November 2 within the year of the pipeline's `year_start`. If that session is absent, return null without substituting another session.
-- `since_nov2_return_pct = (latest close / baseline low - 1) * 100`, rounded to two decimal places in JSON and one decimal place for display. Per the user's clarification, the base is the session's low, not its close.
-- `since_nov2_low` is that baseline session's intraday low, displayed in parentheses with two decimal places, not the minimum over the interval. `since_nov2_date` records the actual baseline session as YYYYMMDD.
+- Select exactly November 26 within the year of the pipeline's `year_start`. If that session is absent, return null without substituting another session.
+- `since_nov26_return_pct = (latest close / baseline low - 1) * 100`, rounded to two decimal places in JSON and one decimal place for display. Per the user's clarification, the base is the session's low, not its close.
+- `since_nov26_low` is that baseline session's intraday low, displayed in parentheses with two decimal places, not the minimum over the interval. `since_nov26_date` records the actual baseline session as YYYYMMDD.
 - Compute qfq and none independently using the existing respective series. Missing baseline yields null for all three fields; invalid/nonpositive baseline low yields null for both price and return. Never substitute the previous year's November or zero.
 - Frontend presents and sorts the Python values; legacy JSON with absent fields displays missing values. Other metrics retain their definitions.
 
