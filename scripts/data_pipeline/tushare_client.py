@@ -43,7 +43,7 @@ class TusharePipelineClient:
 
         for item in self.config.watchlist:
             security = snapshot["stocks"].get(normalize_ts_code(item.code))
-            if not security:
+            if not security or security.get("list_status") not in {"L", "P", "D"}:
                 raise RuntimeError(f"Listing status unavailable for {item.code}")
             decision = listing_risk(security, self.config.end_date)
             if decision:
@@ -97,12 +97,9 @@ class TusharePipelineClient:
             end_date=self.config.end_date,
             fields="ts_code,trade_date,close,high,low,pct_chg",
         )
-        if frame is None or frame.empty:
-            raise ValueError("No daily bars returned from Tushare pro_bar.")
-
         # Long suspensions can leave fewer than 252 sessions in 500 calendar days.
         # Retry a longer window before declaring individual indicators unavailable.
-        if len(frame) < 252:
+        if frame is None or frame.empty or len(frame) < 252:
             expanded_start = (datetime.strptime(self.config.end_date, "%Y%m%d") - timedelta(days=5 * 366)).strftime("%Y%m%d")
             frame = ts.pro_bar(api=self.pro, ts_code=normalize_ts_code(item.code),
                                adj=None if adjustment == "none" else adjustment,

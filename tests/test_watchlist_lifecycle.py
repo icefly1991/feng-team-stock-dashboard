@@ -68,6 +68,10 @@ class WatchlistLifecycleTests(unittest.TestCase):
         self.write_snapshot()
         with self.assertRaisesRegex(RuntimeError, "Listing status unavailable"):
             self.client.build_adjustment_rows("20261225")
+        self.snapshot["stocks"]["000001.SZ"] = {"ts_code": "000001.SZ", "list_status": "unknown"}
+        self.write_snapshot()
+        with self.assertRaisesRegex(RuntimeError, "Listing status unavailable"):
+            self.client.build_adjustment_rows("20261225")
 
     def test_future_delisting_and_st_name_are_not_excluded(self):
         self.snapshot["stocks"]["688121.SH"]["delist_date"] = "20270101"
@@ -119,6 +123,37 @@ class WatchlistLifecycleTests(unittest.TestCase):
         self.assertEqual(row["distance_ma250_pct"], 0)
         self.assertEqual(date, "20261225")
 
+    def test_empty_recent_window_after_long_suspension_still_loads_older_history(self):
+        for recent in (None, pd.DataFrame()):
+            with self.subTest(recent=type(recent).__name__), patch.object(
+                pipeline.ts, "pro_bar", side_effect=[recent, self.frame(400)]
+            ) as fetch:
+                row, date = self.client.fetch_row(self.watchlist[1], "none")
+                self.assertEqual(fetch.call_count, 2)
+                self.assertEqual(row["close"], 10)
+                self.assertEqual(date, "20261225")
+        with patch.object(pipeline.ts, "pro_bar", side_effect=[None, None]):
+            with self.assertRaisesRegex(ValueError, "no bars"):
+                self.client.fetch_row(self.watchlist[1], "none")
+
+    def test_resumption_restores_daily_change_without_persisting_suspended_state(self):
+        with patch.object(self.client, "fetch_row", side_effect=lambda item, adj: (self.row(), "20261218")):
+            suspended = self.client.build_adjustment_rows("20261225")
+        self.assertIsNone(suspended.rows_by_adjustment["qfq"][0]["today_return_pct"])
+        with patch.object(self.client, "fetch_row", side_effect=lambda item, adj: (self.row(), "20261225")):
+            resumed = self.client.build_adjustment_rows("20261225")
+        payload = self.payload(resumed)
+        self.assertEqual(payload["adjustments"]["qfq"]["rows"][0]["today_return_pct"], 2)
+        self.assertEqual(payload["adjustments"]["qfq"]["summary"]["today_up"], 1)
+
+    def write_charts(self, last="2026-12-25", close=10):
+        for mode in ("qfq", "none"):
+            folder = self.data / "watchlist-history" / mode
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "000001.json").write_text(json.dumps({
+                "actual_end": last, "trade_date": "20261225", "metrics": {"close": close}
+            }))
+
     def test_true_short_history_uses_null_instead_of_invented_indicators(self):
         metrics = build_metrics(self.frame(100), "20260101", allow_short_history=True)
         for key in ("distance_ma250_pct", "distance_52w_high_pct", "distance_52w_low_pct", "position_52w_pct"):
@@ -138,6 +173,7 @@ class WatchlistLifecycleTests(unittest.TestCase):
                                       updated_at="2026-12-25 23:00", trade_date="20261225")
         path = self.data / "dashboard.json"
         path.write_text(json.dumps(data))
+        self.write_charts()
         with patch.object(reuse, "load_watchlist", return_value=self.watchlist):
             reuse.reconcile(self.data, "20261225")
         result = json.loads(path.read_text(encoding="utf-8"))
@@ -149,6 +185,26 @@ class WatchlistLifecycleTests(unittest.TestCase):
         with patch.object(reuse, "load_watchlist", return_value=self.watchlist), self.assertRaisesRegex(ValueError, "active-stock errors"):
             reuse.reconcile(self.data, "20261225")
         self.assertEqual(json.loads(path.read_text())["errors"], data["errors"])
+
+    def test_reused_suspended_quote_gets_actual_date_and_resumption_reuses_current_quote(self):
+        data = build_dashboard_payload({mode: [self.row()] for mode in ("qfq", "none")}, [], 2,
+                                      updated_at="2026-12-25 23:00", trade_date="20261225")
+        path = self.data / "dashboard.json"
+        for date, expected_up in (("2026-12-18", 0), ("2026-12-25", 1)):
+            with self.subTest(date=date):
+                path.write_text(json.dumps(data))
+                self.write_charts(last=date)
+                with patch.object(reuse, "load_watchlist", return_value=self.watchlist):
+                    reuse.reconcile(self.data, "20261225")
+                result = json.loads(path.read_text(encoding="utf-8"))
+                self.assertEqual(result["adjustments"]["qfq"]["rows"][0]["last_trade_date"], date.replace("-", ""))
+                self.assertEqual(result["adjustments"]["qfq"]["summary"]["today_up"], expected_up)
+                health.validate_core("dashboard.json", result, "20261225")
+        path.write_text(json.dumps(data))
+        self.write_charts(close=999)
+        with patch.object(reuse, "load_watchlist", return_value=self.watchlist), self.assertRaisesRegex(ValueError, "differs"):
+            reuse.reconcile(self.data, "20261225")
+        self.assertEqual(json.loads(path.read_text()), data)
 
 
 if __name__ == "__main__":
