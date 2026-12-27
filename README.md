@@ -243,4 +243,4 @@ python -m unittest discover -s tests -v
 
 ## 自动更新监控与报警
 
-依赖固定、发布后验证、每日北京时间08:07独立过期检查及GitHub Issue告警说明见[更新监控与处置](docs/UPDATE_MONITORING.md)。请开启仓库Issues通知或订阅告警Issue；邮件依赖个人GitHub通知设置。
+依赖固定、发布后验证、每日北京时间08:07独立过期检查及GitHub Issue告警说明见[更新监控与处置](docs/UPDATE_MONITORING.md)。按 OPS-009 已停用自动 Issue 告警及提醒；诊断请查看 Actions 日志。

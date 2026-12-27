@@ -11,9 +11,6 @@ on:
 
 permissions:
   contents: read
-  actions: read
-  checks: read
-  issues: write
 
 concurrency:
   group: dashboard-update-monitor
@@ -32,23 +29,4 @@ jobs:
         run: python3 scripts/update_health.py monitor
         env:
           TUSHARE_TOKEN: ${{ secrets.TUSHARE_TOKEN }}
-      - name: Report freshness incident or recovery
-        if: always()
-        run: python3 scripts/report_update_alert.py --kind freshness
-        env:
-          GH_TOKEN: ${{ github.token }}
-
-  deployment-alert:
-    if: github.event_name == 'workflow_run'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-      - name: Report failed deployment or verified recovery
-        run: python3 scripts/report_update_alert.py --kind deployment
-        env:
-          GH_TOKEN: ${{ github.token }}
-          DEPLOY_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
-          DEPLOY_RUN_ID: ${{ github.event.workflow_run.id }}
+      # OPS-009: keep diagnostics in Actions logs; never publish Issue notifications.
