@@ -27,12 +27,14 @@ type Row = {
   code: string
   name: string
   close: number
-  today_return_pct: number
-  distance_ma250_pct: number
-  ytd_return_pct: number
-  distance_52w_high_pct: number
-  distance_52w_low_pct?: number
-  position_52w_pct?: number
+  today_return_pct: number | null
+  distance_ma250_pct: number | null
+  ytd_return_pct: number | null
+  distance_52w_high_pct: number | null
+  distance_52w_low_pct?: number | null
+  position_52w_pct?: number | null
+  last_trade_date?: string
+  history_sessions?: number
   since_nov26_return_pct?: number | null
   since_nov26_low?: number | null
   since_nov26_date?: string | null
@@ -41,6 +43,7 @@ type Row = {
 type DashboardData = {
   updated_at: string
   trade_date?: string
+  excluded_stocks?: { code: string; name: string; reason: string }[]
   adjustments: Record<AdjustmentKey, { summary: Record<SummaryKey, number>; rows: Row[] }>
 }
 
@@ -183,6 +186,7 @@ function App() {
                 <div className="text-[11px] font-medium tracking-[0.16em] text-slate-400">最近更新</div>
                 <div className="mt-1 text-sm font-medium text-slate-900">更新时间：{data.updated_at}</div>
                 {data.trade_date && <div className="mt-1 text-xs text-slate-500">交易日：{data.trade_date}</div>}
+                {!!data.excluded_stocks?.length && <div className="mt-2 max-w-sm text-xs leading-5 text-slate-500">已排除退市或终止上市股票：{data.excluded_stocks.map(stock => `${stock.name} ${stock.code}`).join('、')}</div>}
               </div>
             </div>
 
@@ -264,6 +268,10 @@ function App() {
                         <StockHistoryCode code={row.code} name={row.name} tradeDate={data.trade_date ?? ''} adjustment={adjustment} source="watchlist">
                           <CopyStockButton value={row.code} label="股票代码" target={`${row.code}:code`} textClassName="text-[12px] font-medium tracking-[0.08em] text-slate-400" secondary />
                         </StockHistoryCode>
+                        {row.last_trade_date && data.trade_date && row.last_trade_date < data.trade_date && (
+                          <div className="mt-1 text-[11px] leading-4 text-amber-700">最近成交：{row.last_trade_date.replace(/(\d{4})(\d{2})(\d{2})/, '$1-$2-$3')}<br />今日暂无新行情</div>
+                        )}
+                        {row.history_sessions !== undefined && row.history_sessions < 252 && <div className="mt-1 text-[11px] leading-4 text-slate-500">历史不足，部分指标暂缺</div>}
                         <ShareholderBadge code={row.code} />
                       </div>
                     </div>

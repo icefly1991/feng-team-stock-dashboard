@@ -11,8 +11,8 @@ BEIJING_TZ = ZoneInfo("Asia/Shanghai")
 def summarize_rows(rows: list[dict[str, Any]], watchlist_total: int) -> dict[str, int]:
     return {
         "watchlist_total": watchlist_total,
-        "today_up": sum(1 for row in rows if row["today_return_pct"] > 0),
-        "today_down": sum(1 for row in rows if row["today_return_pct"] < 0),
+        "today_up": sum(1 for row in rows if row["today_return_pct"] is not None and row["today_return_pct"] > 0),
+        "today_down": sum(1 for row in rows if row["today_return_pct"] is not None and row["today_return_pct"] < 0),
     }
 
 
@@ -22,6 +22,7 @@ def build_dashboard_payload(
     watchlist_total: int,
     updated_at: str | None = None,
     trade_date: str | None = None,
+    excluded_stocks: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     payload = {
         # Keep the fallback aligned with the main pipeline timestamp format and timezone.
@@ -35,4 +36,7 @@ def build_dashboard_payload(
         payload["trade_date"] = trade_date
     if errors:
         payload["errors"] = errors
+    if excluded_stocks:
+        payload["excluded_stocks"] = excluded_stocks
+        payload["configured_watchlist_total"] = watchlist_total + len(excluded_stocks)
     return payload

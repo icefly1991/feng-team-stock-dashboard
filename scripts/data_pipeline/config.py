@@ -48,7 +48,7 @@ def build_runtime_config() -> RuntimeConfig:
             "Missing TUSHARE_TOKEN environment variable. Set TUSHARE_TOKEN before running scripts/generate_dashboard.py."
         )
 
-    today = date.today()
+    today = get_beijing_now().date()
     year_start = date(today.year, 1, 1)
     history_start = min(year_start, today - timedelta(days=500))
 

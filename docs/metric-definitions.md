@@ -1,5 +1,12 @@
 # Metric Definitions
 
+## Watchlist lifecycle and insufficient history (DATA-037 / OPS-010 / UI-043)
+
+- Refresh listing status before price requests. Confirmed terminal listings are excluded from the effective pool and retain an audit record; the source CSV remains unchanged. ST alone is not terminal.
+- If 500 calendar days contain fewer than 252 sessions, retry approximately five years. MA250 still needs 250 real closes and 52-week metrics need 252 real sessions; unavailable metrics are null, never zero or a shorter-window substitute. A year without trades has null YTD.
+- Each row records last_trade_date. If earlier than the market session, today_return_pct is null and the row contributes to neither today's up nor down count. The UI displays the actual last date and missing indicators. Publication date and quote date are distinct.
+- Reused artifacts preserve their original price timestamps and must pass current trading-date checks; only confirmed terminal exclusions can remove corresponding errors.
+
 ## Watchlist since November 26 low (DATA-036 / UI-042; CR-028 / ADR-022)
 
 - Select exactly November 26 within the year of the pipeline's `year_start`. If that session is absent, return null without substituting another session.

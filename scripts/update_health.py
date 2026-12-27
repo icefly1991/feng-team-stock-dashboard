@@ -96,10 +96,27 @@ def validate_core(name, data, expected):
     if name == "dashboard.json":
         adjustments = data.get("adjustments", {})
         groups = [adjustments.get(mode, {}).get("rows") for mode in ("qfq", "none")]
+        excluded = data.get("excluded_stocks") or []
+        excluded_codes = [item.get("code") for item in excluded]
+        if (len(set(excluded_codes)) != len(excluded_codes) or any(not code for code in excluded_codes)
+                or any(item.get("status") not in ("termination_decided", "delisting", "delisted") for item in excluded)):
+            raise ValueError(f"{name}: invalid lifecycle exclusions")
         for mode, rows in zip(("qfq", "none"), groups):
             total = adjustments.get(mode, {}).get("summary", {}).get("watchlist_total")
             if not isinstance(rows, list) or len(rows) != total:
                 raise ValueError(f"{name}: incomplete {mode} watchlist")
+            if excluded and data.get("configured_watchlist_total") != total + len(excluded):
+                raise ValueError(f"{name}: exclusions do not reconcile with configured watchlist")
+            if any(row.get("code") in excluded_codes for row in rows):
+                raise ValueError(f"{name}: excluded stock remains in watchlist")
+            for row in rows:
+                last = row.get("last_trade_date")
+                if last is not None and (not isinstance(last, str) or len(last) != 8 or not last.isdigit() or last > expected):
+                    raise ValueError(f"{name}: invalid last trading date")
+                if last and last < expected and row.get("today_return_pct") is not None:
+                    raise ValueError(f"{name}: stale quote presented as today's change")
+        if {row.get("code") for row in groups[0]} != {row.get("code") for row in groups[1]}:
+            raise ValueError(f"{name}: adjustment watchlists differ")
     if name == "small-cap-dashboard.json":
         groups.append(data.get("screened", {}).get("rows"))
         if [len(group or []) for group in groups] != [250, 100]:
@@ -111,6 +128,7 @@ def validate_core(name, data, expected):
         # A genuinely empty growth pool is permitted by its declared summary.
         if not isinstance(rows, list) or (not rows and not (
             name == "growth-market-dashboard.json" and data.get("summary", {}).get("displayed_total") == 0
+            or name == "dashboard.json" and data.get("excluded_stocks") and data.get("configured_watchlist_total") == len(data["excluded_stocks"])
         )):
             raise ValueError(f"{name}: missing rows")
         codes = [row.get("code") for row in rows]
@@ -182,6 +200,8 @@ def seal(directory, run_id):
         chart = json.loads((directory / name).read_text(encoding="utf-8"))
         if chart.get("trade_date") != expected or abs(chart["metrics"]["close"] - row["close"]) > .011:
             raise ValueError(f"{name}: chart date/close mismatch")
+        if row.get("last_trade_date") and chart.get("actual_end", "").replace("-", "") != row["last_trade_date"]:
+            raise ValueError(f"{name}: actual trading date differs from table")
     write_json(directory / "update-health.json", {
         "schema_version": 1, "run_id": run_id, "generated_at": datetime.now(TZ).isoformat(),
         "trade_date": expected, "calendar": context["calendar"], "files": files, "warnings": sorted(set(warnings)),

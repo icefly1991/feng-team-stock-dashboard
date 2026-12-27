@@ -6,9 +6,11 @@ from typing import Any
 import pandas as pd
 
 
-def build_metrics(frame: pd.DataFrame, year_start: str) -> dict[str, Any]:
-    ordered = normalize_history(frame)
-    current_year = first_rows_of_year(ordered, year_start)
+def build_metrics(frame: pd.DataFrame, year_start: str, *, allow_short_history: bool = False) -> dict[str, Any]:
+    ordered = normalize_history(frame, minimum_rows=1 if allow_short_history else 252)
+    current_year = ordered[ordered["trade_date"] >= year_start]
+    if current_year.empty and not allow_short_history:
+        first_rows_of_year(ordered, year_start)
     latest = ordered.iloc[-1]
     previous = ordered.iloc[-2] if len(ordered) > 1 else None
 
@@ -16,8 +18,8 @@ def build_metrics(frame: pd.DataFrame, year_start: str) -> dict[str, Any]:
     today_return_pct = compute_today_return_pct(latest, close, previous)
     # See docs/metric-definitions.md: MA250 uses the latest 250 trading rows for the
     # current adjustment series, and qfq/none are calculated independently upstream.
-    ma250 = ordered["close"].tail(250).mean()
-    year_start_close = float(current_year.iloc[0]["close"])
+    ma250 = ordered["close"].tail(250).mean() if len(ordered) >= 250 else None
+    year_start_close = float(current_year.iloc[0]["close"]) if not current_year.empty else None
     # See docs/metric-definitions.md: the 52-week range uses intraday high/low over
     # the latest 252 trading rows for the same adjustment series.
     range_52w = ordered.tail(252)
@@ -27,11 +29,12 @@ def build_metrics(frame: pd.DataFrame, year_start: str) -> dict[str, Any]:
     return {
         "close": round(close, 2),
         "today_return_pct": round(today_return_pct, 2),
-        "distance_ma250_pct": round(percent_change(close, ma250), 2),
-        "ytd_return_pct": round(percent_change(close, year_start_close), 2),
-        "distance_52w_high_pct": round(percent_change(close, high_52w), 2),
-        "distance_52w_low_pct": round(percent_change(close, low_52w), 2),
-        "position_52w_pct": round(range_position(close, low_52w, high_52w), 2),
+        "distance_ma250_pct": round(percent_change(close, ma250), 2) if ma250 is not None else None,
+        "ytd_return_pct": round(percent_change(close, year_start_close), 2) if year_start_close is not None else None,
+        "distance_52w_high_pct": round(percent_change(close, high_52w), 2) if len(ordered) >= 252 else None,
+        "distance_52w_low_pct": round(percent_change(close, low_52w), 2) if len(ordered) >= 252 else None,
+        "position_52w_pct": (round(range_position(close, low_52w, high_52w), 2)
+                             if len(ordered) >= 252 and high_52w != low_52w else None),
         **build_since_november_metrics(ordered, year_start),
     }
 
@@ -54,7 +57,7 @@ def build_since_november_metrics(ordered: pd.DataFrame, year_start: str) -> dict
     return result
 
 
-def normalize_history(frame: pd.DataFrame) -> pd.DataFrame:
+def normalize_history(frame: pd.DataFrame, *, minimum_rows: int = 252) -> pd.DataFrame:
     if frame.empty:
         raise ValueError("No history returned from Tushare.")
 
@@ -64,8 +67,13 @@ def normalize_history(frame: pd.DataFrame) -> pd.DataFrame:
     ordered["high"] = ordered["high"].astype(float)
     ordered["low"] = ordered["low"].astype(float)
     ordered = ordered.sort_values("trade_date").reset_index(drop=True)
+    if ordered["trade_date"].duplicated().any() or any(
+        not ordered[field].map(lambda value: math.isfinite(value) and value > 0).all()
+        for field in ("close", "high", "low")
+    ):
+        raise ValueError("Invalid or duplicate historical bars")
 
-    if len(ordered) < 252:
+    if len(ordered) < minimum_rows:
         raise ValueError("Not enough history to calculate MA250 and 52-week range metrics.")
 
     return ordered

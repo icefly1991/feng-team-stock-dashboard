@@ -86,6 +86,12 @@ jobs:
         env:
           TUSHARE_TOKEN: ${{ secrets.TUSHARE_TOKEN }}
 
+      - name: Generate listing status
+        if: ${{ !inputs.reuse_data_run_id }}
+        run: python scripts/generate_listing_status.py
+        env:
+          TUSHARE_TOKEN: ${{ secrets.TUSHARE_TOKEN }}
+
       - name: Generate watchlist dashboard
         if: ${{ !inputs.reuse_data_run_id }}
         run: python scripts/generate_dashboard.py
@@ -95,12 +101,6 @@ jobs:
       - name: Generate watchlist charts
         if: ${{ !inputs.reuse_data_run_id }}
         run: python scripts/generate_growth_history.py --source watchlist
-        env:
-          TUSHARE_TOKEN: ${{ secrets.TUSHARE_TOKEN }}
-
-      - name: Generate listing status
-        if: ${{ !inputs.reuse_data_run_id }}
-        run: python scripts/generate_listing_status.py
         env:
           TUSHARE_TOKEN: ${{ secrets.TUSHARE_TOKEN }}
 
@@ -173,6 +173,14 @@ jobs:
       - name: Recheck saved data against fresh trading calendar
         if: ${{ inputs.reuse_data_run_id != '' }}
         run: python scripts/update_health.py recheck
+        env:
+          TUSHARE_TOKEN: ${{ secrets.TUSHARE_TOKEN }}
+
+      - name: Reconcile lifecycle exclusions in reused data
+        if: ${{ inputs.reuse_data_run_id != '' }}
+        run: |
+          python scripts/generate_listing_status.py
+          python scripts/reconcile_watchlist.py
         env:
           TUSHARE_TOKEN: ${{ secrets.TUSHARE_TOKEN }}
 
