@@ -1,7 +1,7 @@
 import events from '../config/listing-risk-events.json' with { type: 'json' }
 import { createContext, createElement, useContext, useEffect, useState, type ReactNode } from 'react'
 
-type Stock = { code?: string; ts_code?: string; name: string; list_status?: string; listing_status?: string; delist_date?: string }
+type Stock = { code?: string; ts_code?: string; name: string; list_status?: string; listing_status?: string; delist_date?: string | null }
 type Decision = { published_at: string; status: string; title: string; source?: { title: string; url: string } }
 type Snapshot = { as_of: string; stocks: Record<string, Stock> }
 const ListingContext = createContext<Snapshot | null>(null)

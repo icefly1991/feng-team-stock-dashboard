@@ -26,7 +26,7 @@ type SummaryKey = 'watchlist_total' | 'today_up' | 'today_down'
 type Row = {
   code: string
   name: string
-  close: number
+  close: number | null
   today_return_pct: number | null
   distance_ma250_pct: number | null
   ytd_return_pct: number | null
@@ -35,6 +35,9 @@ type Row = {
   position_52w_pct?: number | null
   last_trade_date?: string
   history_sessions?: number
+  listing_status?: string
+  delist_date?: string | null
+  listing_status_date?: string | null
   since_nov26_return_pct?: number | null
   since_nov26_low?: number | null
   since_nov26_date?: string | null
@@ -43,7 +46,6 @@ type Row = {
 type DashboardData = {
   updated_at: string
   trade_date?: string
-  excluded_stocks?: { code: string; name: string; reason: string }[]
   adjustments: Record<AdjustmentKey, { summary: Record<SummaryKey, number>; rows: Row[] }>
 }
 
@@ -133,7 +135,16 @@ function App() {
   const rows = useMemo(
     () =>
       current
-        ? [...current.rows].filter(row => !listingRisk(row, undefined, listing)).filter(row => matchesSector(sectors.data, row.code, sector)).sort((a, b) => compareStockValues(a, b, a[sort.key], b[sort.key], sort.ascending))
+        ? [...current.rows].map(row => {
+          const decision = listingRisk(row, undefined, listing)
+          if (!decision) return row
+          return { ...row, listing_status: decision.status,
+            delist_date: row.delist_date ?? listing?.stocks[row.code]?.delist_date ?? null,
+            last_trade_date: undefined, history_sessions: undefined,
+            close: null, today_return_pct: null, distance_ma250_pct: null, ytd_return_pct: null,
+            distance_52w_high_pct: null, distance_52w_low_pct: null, position_52w_pct: null,
+            since_nov26_return_pct: null, since_nov26_low: null, since_nov26_date: null }
+        }).filter(row => matchesSector(sectors.data, row.code, sector)).sort((a, b) => compareStockValues(a, b, a[sort.key], b[sort.key], sort.ascending))
         : [],
     [current, sort, sector, sectors.data, listing],
   )
@@ -186,7 +197,6 @@ function App() {
                 <div className="text-[11px] font-medium tracking-[0.16em] text-slate-400">最近更新</div>
                 <div className="mt-1 text-sm font-medium text-slate-900">更新时间：{data.updated_at}</div>
                 {data.trade_date && <div className="mt-1 text-xs text-slate-500">交易日：{data.trade_date}</div>}
-                {!!data.excluded_stocks?.length && <div className="mt-2 max-w-sm text-xs leading-5 text-slate-500">已排除退市或终止上市股票：{data.excluded_stocks.map(stock => `${stock.name} ${stock.code}`).join('、')}</div>}
               </div>
             </div>
 
@@ -265,9 +275,14 @@ function App() {
                     <div role="cell" className="min-w-0">
                       <div className="min-w-0 rounded-[0.95rem] px-2 py-2">
                         <CopyStockButton value={row.name} label="股票名称" target={`${row.code}:name`} textClassName="text-[15px] font-medium tracking-[-0.01em] text-slate-900" />
-                        <StockHistoryCode code={row.code} name={row.name} tradeDate={data.trade_date ?? ''} adjustment={adjustment} source="watchlist">
+                        {row.listing_status && ['termination_decided', 'delisting', 'delisted'].includes(row.listing_status) ? (
+                          <>
+                            <div className="mt-1 text-[11px] leading-4 text-slate-500">{row.listing_status === 'delisted' ? '已退市' : '终止上市'} · {row.delist_date ? `退市日期：${row.delist_date.replace(/(\d{4})(\d{2})(\d{2})/, '$1-$2-$3')}` : '退市日期待确认'}</div>
+                            <CopyStockButton value={row.code} label="股票代码" target={`${row.code}:code`} textClassName="text-[12px] font-medium tracking-[0.08em] text-slate-400" secondary />
+                          </>
+                        ) : <StockHistoryCode code={row.code} name={row.name} tradeDate={data.trade_date ?? ''} adjustment={adjustment} source="watchlist">
                           <CopyStockButton value={row.code} label="股票代码" target={`${row.code}:code`} textClassName="text-[12px] font-medium tracking-[0.08em] text-slate-400" secondary />
-                        </StockHistoryCode>
+                        </StockHistoryCode>}
                         {row.last_trade_date && data.trade_date && row.last_trade_date < data.trade_date && (
                           <div className="mt-1 text-[11px] leading-4 text-amber-700">最近成交：{row.last_trade_date.replace(/(\d{4})(\d{2})(\d{2})/, '$1-$2-$3')}<br />今日暂无新行情</div>
                         )}
@@ -275,14 +290,14 @@ function App() {
                         <ShareholderBadge code={row.code} />
                       </div>
                     </div>
-                    <div role="cell" className="min-w-0"><RiskScoreCell code={row.code} name={row.name} compact /></div>
+                    <div role="cell" className="min-w-0">{row.listing_status ? <span className="text-slate-400">—</span> : <RiskScoreCell code={row.code} name={row.name} compact />}</div>
                     <div role="cell"><SectorCell data={sectors.data} code={row.code} onSelect={setSector} /></div>
-                    <div role="cell" className={`watch-number text-right text-[13px] font-medium tabular-nums text-slate-900 ${sort.key === 'close' ? 'rounded-xl bg-sky-50/70 py-3' : ''}`}>{Number.isFinite(row.close) ? row.close.toFixed(1) : '—'}</div>
+                    <div role="cell" className={`watch-number text-right text-[13px] font-medium tabular-nums text-slate-900 ${sort.key === 'close' ? 'rounded-xl bg-sky-50/70 py-3' : ''}`}>{typeof row.close === 'number' && Number.isFinite(row.close) ? row.close.toFixed(1) : '—'}</div>
                     <div role="cell" className={`watch-number text-right text-[13px] font-medium tabular-nums ${getMetricTextClass(row.today_return_pct)} ${sort.key === 'today_return_pct' ? 'rounded-xl bg-sky-50/70 py-3' : ''}`}>{formatPct(row.today_return_pct)}</div>
                     {metrics.map(metric => (
                       <div role="cell" key={metric.id} className={`watch-number text-right text-[13px] font-medium tabular-nums ${sort.key === metric.id ? 'rounded-xl bg-sky-50/70 py-3' : ''}`}>
                         <span className={getActiveMetricTextClass(metric.id, row[metric.id])}>{formatMetric(metric.id, row[metric.id])}</span>
-                        {metric.id === 'since_nov26_return_pct' && (
+                        {metric.id === 'since_nov26_return_pct' && !row.listing_status && (
                           <span className="text-slate-500" title={row.since_nov26_date ? `基准交易日：${row.since_nov26_date}，当日最低价` : '暂无基准行情'}>
                             {' '}({typeof row.since_nov26_low === 'number' && Number.isFinite(row.since_nov26_low) ? row.since_nov26_low.toFixed(2) : '—'})
                           </span>

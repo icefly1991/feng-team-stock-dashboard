@@ -10,6 +10,10 @@ import tushare as ts
 from .config import RuntimeConfig, WatchlistItem
 from .indicators import build_metrics, merge_name_and_metrics
 from .listing_risk import listing_risk
+try:
+    from scripts.watchlist_status import terminal_row
+except ModuleNotFoundError:
+    from watchlist_status import terminal_row
 
 
 @dataclass(frozen=True)
@@ -19,7 +23,7 @@ class PipelineRunResult:
     latest_trade_date: str | None
     successful_stocks: int
     failed_stocks: int
-    excluded_stocks: list[dict[str, str]]
+    terminal_stocks: list[dict[str, str]]
 
 
 class TusharePipelineClient:
@@ -39,7 +43,7 @@ class TusharePipelineClient:
         latest_trade_date: str | None = market_trade_date
         successful_stocks = 0
         failed_stocks = 0
-        excluded_stocks: list[dict[str, str]] = []
+        terminal_stocks: list[dict[str, str]] = []
 
         for item in self.config.watchlist:
             security = snapshot["stocks"].get(normalize_ts_code(item.code))
@@ -47,10 +51,12 @@ class TusharePipelineClient:
                 raise RuntimeError(f"Listing status unavailable for {item.code}")
             decision = listing_risk(security, self.config.end_date)
             if decision:
-                excluded_stocks.append({"code": item.code, "name": item.name,
+                terminal_stocks.append({"code": item.code, "name": item.name,
                                         "status": decision["status"], "reason": decision["title"],
                                         "effective_date": decision["published_at"]})
-                print(f"Excluded {item.code}: {decision['status']}")
+                for adjustment in self.config.adjustments:
+                    rows_by_adjustment[adjustment].append(terminal_row(item.code, item.name, decision, security))
+                print(f"Retained {item.code} without quotes: {decision['status']}")
                 continue
             stock_failed = False
             for adjustment in self.config.adjustments:
@@ -85,7 +91,7 @@ class TusharePipelineClient:
             latest_trade_date=latest_trade_date,
             successful_stocks=successful_stocks,
             failed_stocks=failed_stocks,
-            excluded_stocks=excluded_stocks,
+            terminal_stocks=terminal_stocks,
         )
 
     def fetch_row(self, item: WatchlistItem, adjustment: str) -> tuple[dict[str, Any], str]:

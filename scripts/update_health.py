@@ -12,6 +12,10 @@ import urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
+try:
+    from scripts.watchlist_status import is_terminal, QUOTE_FIELDS, valid_date
+except ModuleNotFoundError:
+    from watchlist_status import is_terminal, QUOTE_FIELDS, valid_date
 
 TZ = ZoneInfo("Asia/Shanghai")
 ROOT = Path(__file__).resolve().parents[1]
@@ -105,11 +109,18 @@ def validate_core(name, data, expected):
             total = adjustments.get(mode, {}).get("summary", {}).get("watchlist_total")
             if not isinstance(rows, list) or len(rows) != total:
                 raise ValueError(f"{name}: incomplete {mode} watchlist")
+            if "configured_watchlist_total" in data and not excluded and total != data["configured_watchlist_total"]:
+                raise ValueError(f"{name}: configured watchlist count mismatch")
             if excluded and data.get("configured_watchlist_total") != total + len(excluded):
                 raise ValueError(f"{name}: exclusions do not reconcile with configured watchlist")
             if any(row.get("code") in excluded_codes for row in rows):
                 raise ValueError(f"{name}: excluded stock remains in watchlist")
             for row in rows:
+                if is_terminal(row):
+                    if any(key not in row or row[key] is not None for key in QUOTE_FIELDS) or row.get("since_nov26_date") is not None:
+                        raise ValueError(f"{name}: terminal stock must have missing indicators")
+                    if row.get("delist_date") is not None and not valid_date(row["delist_date"]):
+                        raise ValueError(f"{name}: invalid delisting date")
                 last = row.get("last_trade_date")
                 if last is not None and (not isinstance(last, str) or len(last) != 8 or not last.isdigit() or last > expected):
                     raise ValueError(f"{name}: invalid last trading date")
@@ -117,6 +128,9 @@ def validate_core(name, data, expected):
                     raise ValueError(f"{name}: stale quote presented as today's change")
         if {row.get("code") for row in groups[0]} != {row.get("code") for row in groups[1]}:
             raise ValueError(f"{name}: adjustment watchlists differ")
+        statuses = [{row["code"]: (row.get("listing_status"), row.get("delist_date")) for row in group} for group in groups]
+        if statuses[0] != statuses[1]:
+            raise ValueError(f"{name}: adjustment lifecycle statuses differ")
     if name == "small-cap-dashboard.json":
         groups.append(data.get("screened", {}).get("rows"))
         if [len(group or []) for group in groups] != [250, 100]:
@@ -134,7 +148,8 @@ def validate_core(name, data, expected):
         codes = [row.get("code") for row in rows]
         if any(not code for code in codes) or len(set(codes)) != len(codes):
             raise ValueError(f"{name}: missing or duplicate stock codes")
-        if any(not (name == "small-cap-dashboard.json" and row.get("close") is None and row.get("code") in missing_history)
+        if any(not (name == "dashboard.json" and is_terminal(row) and row.get("close") is None)
+               and not (name == "small-cap-dashboard.json" and row.get("close") is None and row.get("code") in missing_history)
                and (not isinstance(row.get("close"), (int, float)) or not 0 < row["close"] < float("inf")) for row in rows):
             raise ValueError(f"{name}: invalid close price")
     return sum(len(group) for group in groups)
@@ -192,7 +207,22 @@ def seal(directory, run_id):
     main = json.loads((directory / "dashboard.json").read_text(encoding="utf-8"))
     growth = json.loads((directory / "growth-market-dashboard.json").read_text(encoding="utf-8"))
     small = json.loads((directory / "small-cap-dashboard.json").read_text(encoding="utf-8"))
-    jobs = [(f"watchlist-history/{mode}/{row['code']}.json", row) for mode in ("qfq", "none") for row in main["adjustments"][mode]["rows"]]
+    snapshot = json.loads((directory / "listing-status.json").read_text(encoding="utf-8"))
+    events = json.loads((ROOT / "config/listing-risk-events.json").read_text(encoding="utf-8"))
+    for row in main["adjustments"]["qfq"]["rows"]:
+        if not is_terminal(row):
+            continue
+        security = next((value for key, value in snapshot["stocks"].items() if key.split('.')[0] == row['code']), {})
+        event = next((value for key, value in events.items() if key.split('.')[0] == row['code']), {})
+        as_of = snapshot.get("as_of", "")
+        confirmed = (security.get("list_status") == "D" and (not valid_date(security.get("delist_date")) or security['delist_date'] <= as_of)
+                     or security.get("listing_status") in {"termination_decided", "delisting", "delisted"}
+                     or str(security.get("name", "")).endswith('退')
+                     or str(security.get("name", "")).startswith('退市')
+                     or event.get("status") in {"termination_decided", "delisting", "delisted"} and event.get("published_at", "99999999") <= as_of)
+        if not confirmed or row.get("delist_date") != valid_date(security.get("delist_date")):
+            raise ValueError(f"{row['code']}: retained terminal status has no matching evidence")
+    jobs = [(f"watchlist-history/{mode}/{row['code']}.json", row) for mode in ("qfq", "none") for row in main["adjustments"][mode]["rows"] if not is_terminal(row)]
     jobs += [(f"growth-history/{row['code']}.json", row) for row in growth["rows"]]
     unavailable = {error["code"] for error in small.get("errors", []) if error.get("stage") == "history"}
     jobs += [(f"small-cap-history/{expected}/{row['code']}.json", row) for row in small["rows"] + small["screened"]["rows"] if row["code"] not in unavailable]

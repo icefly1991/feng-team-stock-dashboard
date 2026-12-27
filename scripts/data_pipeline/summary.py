@@ -22,7 +22,6 @@ def build_dashboard_payload(
     watchlist_total: int,
     updated_at: str | None = None,
     trade_date: str | None = None,
-    excluded_stocks: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     payload = {
         # Keep the fallback aligned with the main pipeline timestamp format and timezone.
@@ -36,7 +35,5 @@ def build_dashboard_payload(
         payload["trade_date"] = trade_date
     if errors:
         payload["errors"] = errors
-    if excluded_stocks:
-        payload["excluded_stocks"] = excluded_stocks
-        payload["configured_watchlist_total"] = watchlist_total + len(excluded_stocks)
+    payload["configured_watchlist_total"] = watchlist_total
     return payload

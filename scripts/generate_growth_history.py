@@ -12,6 +12,10 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 import tushare as ts
+try:
+    from scripts.watchlist_status import is_terminal
+except ModuleNotFoundError:
+    from watchlist_status import is_terminal
 
 try:
     from scripts.data_pipeline.tushare_client import normalize_ts_code
@@ -79,7 +83,7 @@ def generate(source: str = "growth") -> None:
     jobs = [(row, "qfq", OUTPUT) for row in dashboard.get("rows", [])]
     if source == "watchlist":
         jobs = [(row, adj, ROOT / "public/data/watchlist-history" / adj)
-                for adj in ("qfq", "none") for row in dashboard["adjustments"][adj]["rows"]]
+                for adj in ("qfq", "none") for row in dashboard["adjustments"][adj]["rows"] if not is_terminal(row)]
     failures = []
     for i, (row, adjustment, output) in enumerate(jobs):
         code = row["code"]

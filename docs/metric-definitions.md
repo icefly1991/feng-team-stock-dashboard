@@ -1,5 +1,10 @@
 # Metric Definitions
 
+## Retained terminal watchlist rows (DATA-038 / UI-044)
+
+- Confirmed terminal watchlist securities remain in both adjustment lists with all price/return/indicator values null. They contribute to the total record count and neither daily up nor daily down count. Other pools keep their existing exclusion rules.
+- delist_date is the actual provider listing termination date. Keep the decision publication date separate; an unknown delisting date stays null and displays as unconfirmed. No new price/chart request is required for these retained records.
+
 ## Watchlist lifecycle and insufficient history (DATA-037 / OPS-010 / UI-043)
 
 - Refresh listing status before price requests. Confirmed terminal listings are excluded from the effective pool and retain an audit record; the source CSV remains unchanged. ST alone is not terminal.

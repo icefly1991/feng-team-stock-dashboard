@@ -14,6 +14,8 @@ from data_pipeline.summary import build_dashboard_payload
 from data_pipeline import tushare_client as pipeline
 import reconcile_watchlist as reuse
 import update_health as health
+from watchlist_status import terminal_row, QUOTE_FIELDS
+from scripts import generate_growth_history as charts
 
 
 class WatchlistLifecycleTests(unittest.TestCase):
@@ -42,11 +44,10 @@ class WatchlistLifecycleTests(unittest.TestCase):
 
     def payload(self, result):
         return build_dashboard_payload(result.rows_by_adjustment, result.errors,
-                                       len(self.watchlist) - len(result.excluded_stocks),
-                                       updated_at=self.config.updated_at, trade_date=result.latest_trade_date,
-                                       excluded_stocks=result.excluded_stocks)
+                                       len(self.watchlist),
+                                       updated_at=self.config.updated_at, trade_date=result.latest_trade_date)
 
-    def test_delisted_stock_is_excluded_before_any_price_request(self):
+    def test_delisted_stock_is_retained_without_any_price_request(self):
         with patch.object(self.client, "fetch_row", side_effect=lambda item, adj: (self.row(), "20261225")) as fetch:
             result = self.client.build_adjustment_rows("20261225")
         self.assertEqual([c.args[0].code for c in fetch.call_args_list], ["000001", "000001"])
@@ -54,9 +55,12 @@ class WatchlistLifecycleTests(unittest.TestCase):
         self.assertEqual(result.successful_stocks, 1)
         self.assertEqual(result.failed_stocks, 0)
         payload = self.payload(result)
-        self.assertEqual(payload["excluded_stocks"][0]["code"], "688121")
+        self.assertEqual(payload["adjustments"]["qfq"]["rows"][0]["code"], "688121")
         self.assertEqual(payload["configured_watchlist_total"], 2)
-        self.assertEqual(health.validate_core("dashboard.json", payload, "20261225"), 2)
+        self.assertEqual(health.validate_core("dashboard.json", payload, "20261225"), 4)
+        retired = payload["adjustments"]["qfq"]["rows"][0]
+        self.assertEqual(retired["delist_date"], "20261204")
+        self.assertTrue(all(retired[key] is None for key in QUOTE_FIELDS))
 
     def test_stale_or_missing_lifecycle_is_not_silently_skipped(self):
         self.snapshot["as_of"] = "20261224"
@@ -79,14 +83,14 @@ class WatchlistLifecycleTests(unittest.TestCase):
         self.write_snapshot()
         with patch.object(self.client, "fetch_row", side_effect=lambda item, adj: ({**self.row(), "code": item.code}, "20261225")):
             result = self.client.build_adjustment_rows("20261225")
-        self.assertEqual(result.excluded_stocks, [])
+        self.assertEqual(result.terminal_stocks, [])
         self.assertEqual(result.successful_stocks, 2)
 
     def test_stale_quote_keeps_actual_date_and_is_not_counted_as_today(self):
         with patch.object(self.client, "fetch_row", side_effect=lambda item, adj: (self.row(), "20261218")):
             result = self.client.build_adjustment_rows("20261225")
         payload = self.payload(result)
-        row = payload["adjustments"]["qfq"]["rows"][0]
+        row = next(row for row in payload["adjustments"]["qfq"]["rows"] if row["code"] == "000001")
         self.assertEqual(row["last_trade_date"], "20261218")
         self.assertIsNone(row["today_return_pct"])
         self.assertEqual(payload["adjustments"]["qfq"]["summary"]["today_up"], 0)
@@ -104,13 +108,46 @@ class WatchlistLifecycleTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "generation errors"):
             health.validate_core("dashboard.json", self.payload(result), "20261225")
 
-    def test_entire_watchlist_delisted_is_a_valid_empty_pool(self):
+    def test_entire_watchlist_delisted_keeps_all_placeholder_rows(self):
         self.snapshot["stocks"]["000001.SZ"].update(list_status="D", delist_date="20261204")
         self.write_snapshot()
         with patch.object(self.client, "fetch_row") as fetch:
             result = self.client.build_adjustment_rows("20261225")
         fetch.assert_not_called()
-        self.assertEqual(health.validate_core("dashboard.json", self.payload(result), "20261225"), 0)
+        self.assertEqual(health.validate_core("dashboard.json", self.payload(result), "20261225"), 4)
+
+    def test_termination_decision_does_not_invent_delisting_date(self):
+        row = terminal_row("000001", "retained", {
+            "status": "termination_decided", "published_at": "20261220", "title": "termination decided"
+        }, {"list_status": "L"})
+        self.assertIsNone(row["delist_date"])
+        self.assertEqual(row["listing_status_date"], "20261220")
+        self.assertTrue(all(row[key] is None for key in QUOTE_FIELDS))
+
+    def test_terminal_quotes_and_inconsistent_adjustments_are_rejected(self):
+        with patch.object(self.client, "fetch_row", side_effect=lambda item, adj: (self.row(), "20261225")):
+            payload = self.payload(self.client.build_adjustment_rows("20261225"))
+        retired = payload["adjustments"]["qfq"]["rows"][0]
+        retired["close"] = 0.4
+        with self.assertRaisesRegex(ValueError, "missing indicators"):
+            health.validate_core("dashboard.json", payload, "20261225")
+        retired["close"] = None
+        retired["delist_date"] = "20261203"
+        with self.assertRaisesRegex(ValueError, "lifecycle statuses differ"):
+            health.validate_core("dashboard.json", payload, "20261225")
+
+    def test_terminal_rows_do_not_request_chart_data(self):
+        with patch.object(self.client, "fetch_row", side_effect=lambda item, adj: (self.row(), "20261225")):
+            payload = self.payload(self.client.build_adjustment_rows("20261225"))
+        (self.data / "dashboard.json").write_text(json.dumps(payload))
+        frame = pd.DataFrame({"trade_date": ["20261224", "20261225"], "open": [10, 10],
+                              "close": [10, 10], "high": [11, 11], "low": [9, 9], "vol": [100, 100]})
+        with patch.object(charts, "ROOT", self.root), patch.dict(charts.os.environ, {"TUSHARE_TOKEN": "unused"}), \
+                patch.object(charts.ts, "pro_api"), patch.object(charts.ts, "pro_bar", return_value=frame) as fetch, \
+                patch.object(charts.time, "sleep"):
+            charts.generate("watchlist")
+        self.assertEqual(fetch.call_count, 2)
+        self.assertTrue(all(call.kwargs["ts_code"] == "000001.SZ" for call in fetch.call_args_list))
 
     def frame(self, count):
         return pd.DataFrame({"trade_date": pd.bdate_range(end="2026-12-25", periods=count).strftime("%Y%m%d"),
@@ -139,11 +176,11 @@ class WatchlistLifecycleTests(unittest.TestCase):
     def test_resumption_restores_daily_change_without_persisting_suspended_state(self):
         with patch.object(self.client, "fetch_row", side_effect=lambda item, adj: (self.row(), "20261218")):
             suspended = self.client.build_adjustment_rows("20261225")
-        self.assertIsNone(suspended.rows_by_adjustment["qfq"][0]["today_return_pct"])
+        self.assertIsNone(next(row for row in suspended.rows_by_adjustment["qfq"] if row["code"] == "000001")["today_return_pct"])
         with patch.object(self.client, "fetch_row", side_effect=lambda item, adj: (self.row(), "20261225")):
             resumed = self.client.build_adjustment_rows("20261225")
         payload = self.payload(resumed)
-        self.assertEqual(payload["adjustments"]["qfq"]["rows"][0]["today_return_pct"], 2)
+        self.assertEqual(next(row for row in payload["adjustments"]["qfq"]["rows"] if row["code"] == "000001")["today_return_pct"], 2)
         self.assertEqual(payload["adjustments"]["qfq"]["summary"]["today_up"], 1)
 
     def write_charts(self, last="2026-12-25", close=10):
@@ -179,7 +216,7 @@ class WatchlistLifecycleTests(unittest.TestCase):
         result = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(result["updated_at"], data["updated_at"])
         self.assertNotIn("errors", result)
-        self.assertEqual(health.validate_core("dashboard.json", result, "20261225"), 2)
+        self.assertEqual(health.validate_core("dashboard.json", result, "20261225"), 4)
         data["errors"].append({"code": "000001", "error": "network"})
         path.write_text(json.dumps(data))
         with patch.object(reuse, "load_watchlist", return_value=self.watchlist), self.assertRaisesRegex(ValueError, "active-stock errors"):

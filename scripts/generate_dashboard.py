@@ -24,7 +24,7 @@ def main() -> None:
     print(f"Successful stocks: {result.successful_stocks}")
     print(f"Failed stocks: {result.failed_stocks}")
 
-    if valid_row_count == 0 and len(result.excluded_stocks) != len(config.watchlist):
+    if valid_row_count == 0:
         status = "Kept existing dashboard.json." if dashboard_exists(config.output_json_file) else "No dashboard.json written."
         print(status)
         print(f"Output file path: {config.output_json_file}")
@@ -33,10 +33,9 @@ def main() -> None:
     payload = build_dashboard_payload(
         result.rows_by_adjustment,
         result.errors,
-        watchlist_total=len(config.watchlist) - len(result.excluded_stocks),
+        watchlist_total=len(config.watchlist),
         updated_at=config.updated_at,
         trade_date=result.latest_trade_date,
-        excluded_stocks=result.excluded_stocks,
     )
     export_dashboard(config.output_json_file, payload)
     print(f"Output file path: {config.output_json_file}")
