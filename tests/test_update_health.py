@@ -148,7 +148,10 @@ class UpdateHealthTests(unittest.TestCase):
             paths += [f"small-cap-history/{day}/{row['code']}.json" for row in rows]
             for name in paths:
                 health.write_json(directory / name, {"trade_date": day, "metrics": {"close": 3}})
-            health.seal(directory, "release.1")
+            output = Path(folder) / "outputs"
+            with patch.dict(health.os.environ, {"GITHUB_OUTPUT": str(output)}):
+                health.seal(directory, "release.1")
+            self.assertEqual(output.read_text(), f"trade_date={day}\n")
             self.assertFalse((directory / "update-context.json").exists())
             server = ThreadingHTTPServer(("127.0.0.1", 0), partial(QuietHandler, directory=folder))
             thread = Thread(target=server.serve_forever, daemon=True)
@@ -157,6 +160,10 @@ class UpdateHealthTests(unittest.TestCase):
                 url = f"http://127.0.0.1:{server.server_port}"
                 result = health.check_online(url, day, "release.1")
                 self.assertEqual(result["trade_date"], day)
+                yesterday = (now - timedelta(days=1)).strftime("%Y%m%d")
+                with self.assertRaisesRegex(ValueError, "build target"):
+                    health.check_online(url, yesterday, "release.1")
+                self.assertEqual(health.check_online(url, yesterday)["trade_date"], day)
                 small = json.loads((directory / 'small-cap-dashboard.json').read_text())
                 small['rows'][-1]['close'] = None
                 small['errors'] = [{'code': small['rows'][-1]['code'], 'stage': 'history'}]
@@ -166,6 +173,16 @@ class UpdateHealthTests(unittest.TestCase):
                 health.seal(directory, 'release.2')
                 result = health.check_online(url, day, 'release.2')
                 self.assertIn(small['rows'][-1]['code'], result['warnings'][0])
+                summary = Path(folder) / "summary"
+                with patch.dict(health.os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}), \
+                        patch.object(health, "datetime", wraps=datetime) as clock, \
+                        patch.object(health, "trading_calendar", return_value={"days": {yesterday: "1", day: "1"}}), \
+                        patch.object(sys, "argv", ["health", "monitor", "--base-url", url,
+                                                  "--report", str(Path(folder) / "report.json")]):
+                    clock.now.return_value = now.replace(hour=17)
+                    health.main()
+                self.assertEqual(json.loads((Path(folder) / "report.json").read_text(encoding="utf-8"))["level"], "warning")
+                self.assertIn("局部缺失", summary.read_text(encoding="utf-8"))
                 (directory / "dashboard.json").write_text('{}', encoding='utf-8')
                 with self.assertRaisesRegex(ValueError, "differs"):
                     health.check_online(url, day, "release.2")

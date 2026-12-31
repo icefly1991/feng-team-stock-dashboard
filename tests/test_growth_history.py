@@ -57,6 +57,13 @@ class HistoryTests(unittest.TestCase):
             {"trade_date": "20260916", "open": 13, "high": 18, "low": 10, "close": 17, "vol": 300},
         ])
 
+    def test_empty_chart_response_recovers_once(self):
+        from scripts import generate_growth_history as charts
+        frame = self.frame()
+        with patch.object(charts.ts, "pro_bar", side_effect=[None, frame]) as fetch, patch.object(charts.time, "sleep"):
+            self.assertIs(charts.fetch_chart_bars(ts_code="300001.SZ", end_date="20260916"), frame)
+            self.assertEqual(fetch.call_args_list[0], fetch.call_args_list[1])
+
     def test_weekly_ohlc_volume_and_partial_week(self):
         result = build_history(self.frame().iloc[::-1], "300001", "test", "20260916")
         self.assertEqual(result["weekly"][1], {"time": "2026-09-14", "open": 12, "high": 18,

@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from pathlib import Path
 
 import pandas as pd
+from .reliability import classify
 
 
 class CachedSource:
@@ -19,9 +20,14 @@ class CachedSource:
     def query(self, endpoint: str, *, immutable=False, **params) -> pd.DataFrame:
         key = json.dumps([endpoint, params, None if immutable else self.as_of], sort_keys=True)
         path = self.root / endpoint / (hashlib.sha256(key.encode()).hexdigest() + ".json")
-        if path.exists():
-            value = json.loads(path.read_text(encoding="utf-8"))
-            return pd.DataFrame(value["rows"], columns=value["columns"])
+        if path.exists() and endpoint != "daily_basic":
+            try:
+                value = json.loads(path.read_text(encoding="utf-8"))
+                if not value["rows"] or any(set(row) != set(value["columns"]) for row in value["rows"]):
+                    raise ValueError("Invalid cache schema")
+                return pd.DataFrame(value["rows"], columns=value["columns"])
+            except (ValueError, TypeError, KeyError, OSError):
+                print(f"{endpoint}: invalid cache, refetching")
         for attempt in range(3):
             time.sleep(max(0, .36 - (time.monotonic() - self.last_call)))
             self.last_call = time.monotonic()
@@ -30,7 +36,9 @@ class CachedSource:
                 if frame is None:
                     raise ValueError("Empty API response")
                 break
-            except Exception:
+            except Exception as exc:
+                if classify(exc) == "permission":
+                    raise RuntimeError(f"{endpoint} permission denied") from None
                 if attempt == 2:
                     # API exceptions may embed request credentials.
                     raise RuntimeError(f"{endpoint} unavailable after 3 attempts") from None

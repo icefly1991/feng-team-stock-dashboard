@@ -11,8 +11,10 @@ import pandas as pd
 import tushare as ts
 try:
     from scripts.data_pipeline.listing_risk import listing_risk
+    from scripts.data_pipeline.reliability import check_snapshot, classify
 except ModuleNotFoundError:
     from data_pipeline.listing_risk import listing_risk
+    from data_pipeline.reliability import check_snapshot, classify
 
 try:
     from scripts.data_pipeline.business_keywords import business_keywords
@@ -109,6 +111,7 @@ def main():
     basic = source.all_rows("stock_basic", exchange="", list_status="L",
                             fields="ts_code,symbol,name,market,industry,list_date")
     market = source.all_rows("daily_basic", trade_date=trade_date, fields="ts_code,trade_date,close,total_mv")
+    check_snapshot(market, trade_date)
     candidates, universe = select_smallest(basic, market, include_st=not args.exclude_st, include_bj=not args.exclude_bj, as_of=as_of)
     if len(candidates) != TARGET:
         raise RuntimeError(f"Cannot generate the smallest {TARGET}: incomplete market snapshot")
@@ -171,8 +174,9 @@ def main():
                 row["large_move_60d_days"] = round(row["large_move_60d_pct"] * 60 / 100)
             history = build_history(bars, code, row["name"], trade_date)
             write_json(ROOT / f"public/data/small-cap-history/{trade_date}/{code}.json", history)
-        except Exception:
-            errors.append({"code": code, "stage": "history", "error": "行情不足或非最新，指标暂缺"})
+        except Exception as exc:
+            reason = {"Missing adjustment factor": "复权因子缺失", "Stale stock history": "历史行情未更新到目标日"}.get(str(exc), classify(exc))
+            errors.append({"code": code, "stage": "history", "error": f"行情指标暂缺（{reason}）"})
         row["main_business_keywords"] = business_keywords(code, row["main_business"])
         rows.append(row)
         print(f"{i + 1}/{len(combined)} {code}: {row['loss_status']}", flush=True)

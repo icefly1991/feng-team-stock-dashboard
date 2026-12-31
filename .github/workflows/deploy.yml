@@ -13,6 +13,9 @@ on:
     # 08:13 UTC = 16:13 Beijing time (UTC+8) on weekdays; shifted off the half-hour peak.
     - cron: "13 8 * * 1-5"
 
+    - cron: "0 12 * * 1-5"
+    - cron: "7 0 * * *"
+
 permissions:
   contents: read
   actions: read
@@ -24,11 +27,32 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      target: ${{ steps.plan.outputs.target }}
+      reuse: ${{ steps.plan.outputs.reuse }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        run: python3 scripts/recovery.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TUSHARE_TOKEN: ${{ secrets.TUSHARE_TOKEN }}
+          REUSE_RUN: ${{ inputs.reuse_data_run_id }}
+          CRON: ${{ github.event.schedule }}
+
   build:
+    needs: plan
+    if: needs.plan.outputs.mode != 'skip'
+    name: ${{ needs.plan.outputs.mode }} ${{ needs.plan.outputs.target }}
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     outputs:
       release_id: ${{ steps.release.outputs.release_id }}
+      trade_date: ${{ steps.release.outputs.trade_date }}
 
     steps:
       - name: Checkout repository
@@ -63,11 +87,12 @@ jobs:
 
       - name: Set data cache day
         id: cache-day
-        if: ${{ !inputs.reuse_data_run_id }}
+        if: ${{ !needs.plan.outputs.reuse }}
         run: echo "day=$(TZ=Asia/Shanghai date +%Y%m%d)" >> "$GITHUB_OUTPUT"
 
       - name: Restore same-day source responses
-        if: ${{ !inputs.reuse_data_run_id }}
+        if: ${{ !needs.plan.outputs.reuse }}
+        continue-on-error: true
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -81,64 +106,80 @@ jobs:
 
       - name: Check imports, credentials and trading calendar
         id: preflight
-        if: ${{ !inputs.reuse_data_run_id }}
-        run: python scripts/update_health.py preflight
+        if: ${{ !needs.plan.outputs.reuse }}
+        run: |
+          python scripts/update_health.py preflight
+          echo "MARKET_CODES=$RUNNER_TEMP/market-codes" >> "$GITHUB_ENV"
+          echo "RECOVERY_MARKER=$GITHUB_WORKSPACE/.transient.local" >> "$GITHUB_ENV"
+        env:
+          PLAN_TARGET: ${{ needs.plan.outputs.target }}
+          TUSHARE_TOKEN: ${{ secrets.TUSHARE_TOKEN }}
+
+      - name: Check target session coverage
+        if: ${{ !needs.plan.outputs.reuse }}
+        run: python scripts/data_pipeline/reliability.py
         env:
           TUSHARE_TOKEN: ${{ secrets.TUSHARE_TOKEN }}
 
       - name: Generate listing status
-        if: ${{ !inputs.reuse_data_run_id }}
+        if: ${{ !needs.plan.outputs.reuse }}
         run: python scripts/generate_listing_status.py
         env:
           TUSHARE_TOKEN: ${{ secrets.TUSHARE_TOKEN }}
 
       - name: Generate watchlist dashboard
-        if: ${{ !inputs.reuse_data_run_id }}
-        run: python scripts/generate_dashboard.py
+        if: ${{ !needs.plan.outputs.reuse }}
+        run: |
+          python scripts/generate_dashboard.py
+          python scripts/update_health.py check-watchlist
         env:
           TUSHARE_TOKEN: ${{ secrets.TUSHARE_TOKEN }}
 
       - name: Generate watchlist charts
-        if: ${{ !inputs.reuse_data_run_id }}
+        if: ${{ !needs.plan.outputs.reuse }}
         run: python scripts/generate_growth_history.py --source watchlist
         env:
           TUSHARE_TOKEN: ${{ secrets.TUSHARE_TOKEN }}
 
       - name: Generate growth market dashboard
-        if: ${{ !inputs.reuse_data_run_id }}
+        if: ${{ !needs.plan.outputs.reuse }}
         run: python scripts/generate_growth_market_dashboard.py
         env:
           TUSHARE_TOKEN: ${{ secrets.TUSHARE_TOKEN }}
 
       - name: Generate growth market charts
-        if: ${{ !inputs.reuse_data_run_id }}
+        if: ${{ !needs.plan.outputs.reuse }}
         run: python scripts/generate_growth_history.py
         env:
           TUSHARE_TOKEN: ${{ secrets.TUSHARE_TOKEN }}
 
       - name: Generate small-cap rankings and charts
-        if: ${{ !inputs.reuse_data_run_id }}
+        if: ${{ !needs.plan.outputs.reuse }}
         run: python scripts/generate_small_cap_dashboard.py
         env:
           TUSHARE_TOKEN: ${{ secrets.TUSHARE_TOKEN }}
 
       - name: Generate risk dashboard
-        if: ${{ !inputs.reuse_data_run_id }}
+        if: ${{ !needs.plan.outputs.reuse }}
         run: python scripts/generate_risk_dashboard.py --scope all
         env:
           TUSHARE_TOKEN: ${{ secrets.TUSHARE_TOKEN }}
 
       - name: Generate shareholder watch
-        if: ${{ !inputs.reuse_data_run_id }}
+        if: ${{ !needs.plan.outputs.reuse }}
         run: python scripts/generate_shareholder_watch.py
         env:
           TUSHARE_TOKEN: ${{ secrets.TUSHARE_TOKEN }}
 
       - name: Generate stock sectors
-        if: ${{ !inputs.reuse_data_run_id }}
+        if: ${{ !needs.plan.outputs.reuse }}
         run: python scripts/generate_stock_sectors.py
         env:
           TUSHARE_TOKEN: ${{ secrets.TUSHARE_TOKEN }}
+
+      - name: Transient failure eligible for recovery
+        if: ${{ failure() && steps.preflight.outcome == 'success' && hashFiles('.transient.local') != '' }}
+        run: echo "Eligible for one scheduled recovery"
 
       - name: Retain generated data for diagnosis and safe retries
         if: ${{ always() && steps.preflight.outcome == 'success' }}
@@ -150,6 +191,7 @@ jobs:
           overwrite: true
 
       - name: Save same-day source responses
+        continue-on-error: true
         if: ${{ always() && steps.preflight.outcome == 'success' }}
         uses: actions/cache/save@v4
         with:
@@ -162,22 +204,22 @@ jobs:
           key: pipeline-${{ runner.os }}-${{ hashFiles('requirements.lock') }}-${{ steps.cache-day.outputs.day }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Restore explicitly selected data artifact
-        if: ${{ inputs.reuse_data_run_id != '' }}
+        if: ${{ needs.plan.outputs.reuse != '' }}
         uses: actions/download-artifact@v4
         with:
           name: dashboard-data
           path: public/data
           github-token: ${{ github.token }}
-          run-id: ${{ inputs.reuse_data_run_id }}
+          run-id: ${{ needs.plan.outputs.reuse }}
 
       - name: Recheck saved data against fresh trading calendar
-        if: ${{ inputs.reuse_data_run_id != '' }}
+        if: ${{ needs.plan.outputs.reuse != '' }}
         run: python scripts/update_health.py recheck
         env:
           TUSHARE_TOKEN: ${{ secrets.TUSHARE_TOKEN }}
 
       - name: Reconcile lifecycle exclusions in reused data
-        if: ${{ inputs.reuse_data_run_id != '' }}
+        if: ${{ needs.plan.outputs.reuse != '' }}
         run: |
           python scripts/generate_listing_status.py
           python scripts/reconcile_watchlist.py
@@ -201,24 +243,48 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 35
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.second.outputs.page_url || steps.deployment.outputs.page_url || 'https://icefly1991.github.io/feng-team-stock-dashboard/' }}
 
     steps:
       - uses: actions/checkout@v4
+      - name: Check main and session before deployment
+        run: python3 scripts/recovery.py check-head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TUSHARE_TOKEN: ${{ secrets.TUSHARE_TOKEN }}
+          BUILD_TARGET: ${{ needs.build.outputs.trade_date }}
       - name: Deploy to GitHub Pages
         id: deployment
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+
+      - name: Check whether Pages already published after an error
+        if: steps.deployment.outcome == 'failure'
+        id: probe
+        run: python3 scripts/recovery.py probe-pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TUSHARE_TOKEN: ${{ secrets.TUSHARE_TOKEN }}
+          BUILD_TARGET: ${{ needs.build.outputs.trade_date }}
+          EXPECTED_RELEASE: ${{ needs.build.outputs.release_id }}
+
+      - name: Retry Pages once with the same artifact
+        if: steps.probe.outputs.retry == 'true'
+        id: second
         uses: actions/deploy-pages@v4
 
       - name: Verify published release and data
         env:
-          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+          PAGE_URL: ${{ steps.second.outputs.page_url || steps.deployment.outputs.page_url || 'https://icefly1991.github.io/feng-team-stock-dashboard/' }}
           EXPECTED_RELEASE: ${{ needs.build.outputs.release_id }}
+          EXPECTED_TRADE_DATE: ${{ needs.build.outputs.trade_date }}
         run: |
+          test -n "$EXPECTED_TRADE_DATE" && test -n "$EXPECTED_RELEASE" || exit 1
           for attempt in 1 2 3 4 5; do
-            if python3 scripts/update_health.py verify --base-url "$PAGE_URL" --run-id "$EXPECTED_RELEASE"; then
+            if python3 scripts/update_health.py verify --base-url "$PAGE_URL" --run-id "$EXPECTED_RELEASE" --trade-date "$EXPECTED_TRADE_DATE"; then
               exit 0
             fi
             if [ "$attempt" -lt 5 ]; then sleep 20; fi

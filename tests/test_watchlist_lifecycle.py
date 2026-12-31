@@ -100,6 +100,16 @@ class WatchlistLifecycleTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "stale quote"):
             health.validate_core("dashboard.json", payload, "20261225")
 
+    def test_only_lagging_adjustment_refetched_when_market_confirms_trading(self):
+        self.client.active_quotes = {"000001.SZ"}
+        with patch.object(self.client, "fetch_row", side_effect=[
+                (self.row(), "20261224"), (self.row(), "20261225"), (self.row(), "20261225")]) as fetch, \
+                patch("time.sleep"):
+            result = self.client.build_adjustment_rows("20261225")
+        self.assertEqual([call.args[1] for call in fetch.call_args_list], ["qfq", "qfq", "none"])
+        self.assertEqual(result.errors, [])
+        self.assertEqual(result.rows_by_adjustment["qfq"][1]["today_return_pct"], 2)
+
     def test_provider_error_remains_a_failure(self):
         with patch.object(self.client, "fetch_row", side_effect=RuntimeError("provider unavailable")):
             result = self.client.build_adjustment_rows("20261225")

@@ -19,8 +19,10 @@ except ModuleNotFoundError:
 
 try:
     from scripts.data_pipeline.tushare_client import normalize_ts_code
+    from scripts.data_pipeline.reliability import retry, NotReady
 except ModuleNotFoundError:
     from data_pipeline.tushare_client import normalize_ts_code
+    from data_pipeline.reliability import retry, NotReady
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "public/data/growth-history"
@@ -71,6 +73,16 @@ def build_history(frame: pd.DataFrame, code: str, name: str, trade_date: str, ad
     }
 
 
+def fetch_chart_bars(**params):
+    # The SDK already retries exceptions, but can return empty data without retrying.
+    def fetch():
+        frame = ts.pro_bar(**params)
+        if frame is None or frame.empty:
+            raise NotReady("Empty chart response")
+        return frame
+    return retry(fetch, params["ts_code"] + "/chart", delays=(2,))
+
+
 def generate(source: str = "growth") -> None:
     token = os.environ.get("TUSHARE_TOKEN", "").strip()
     if not token:
@@ -89,7 +101,7 @@ def generate(source: str = "growth") -> None:
         code = row["code"]
         try:
             time.sleep(0.4)
-            frame = ts.pro_bar(ts_code=normalize_ts_code(code),
+            frame = fetch_chart_bars(ts_code=normalize_ts_code(code),
                                api=pro, adj=None if adjustment == "none" else adjustment, start_date=start, end_date=trade_date,
                                fields="ts_code,trade_date,open,high,low,close,vol")
             payload = build_history(frame, code, row["name"], trade_date, adjustment)
@@ -104,7 +116,12 @@ def generate(source: str = "growth") -> None:
         except Exception as exc:
             # Do not expose API request details (which can contain credentials).
             failures.append(f"{code}:{adjustment}")
-            print(f"{code}: history unavailable ({type(exc).__name__}); previous file retained", flush=True)
+            reason = str(exc) if isinstance(exc, ValueError) and str(exc) in {
+                "No historical bars returned", "Empty or duplicate historical dates",
+                "Invalid OHLC or volume", "Latest history close does not match dashboard",
+                "Invalid open", "Invalid high", "Invalid low", "Invalid close", "Invalid vol",
+            } else type(exc).__name__
+            print(f"{code} {adjustment} {trade_date}: history unavailable ({reason}); previous file retained", flush=True)
     if failures:
         raise RuntimeError(f"History generation failed for {len(failures)} stocks: {','.join(failures)}")
 

@@ -11,6 +11,12 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import tushare as ts
 try:
+    from scripts.trading_session import resolve_trade_date
+    from scripts.data_pipeline.reliability import check_snapshot, retry, classify, NotReady
+except ModuleNotFoundError:
+    from trading_session import resolve_trade_date
+    from data_pipeline.reliability import check_snapshot, retry, classify, NotReady
+try:
     from scripts.data_pipeline.listing_risk import listing_risk
 except ModuleNotFoundError:
     from data_pipeline.listing_risk import listing_risk
@@ -42,7 +48,7 @@ def main() -> None:
     today = datetime.now(BEIJING_TZ).date()
     latest_trade_date = get_latest_trade_date(pro, today)
 
-    candidates, universe_count = load_candidates(pro, latest_trade_date)
+    candidates, universe_count = retry(lambda: load_candidates(pro, latest_trade_date), "growth snapshot")
     company_business = load_company_business(pro)
     candidates = [
         {**candidate, "main_business": company_business.get(candidate["ts_code"], "")}
@@ -56,18 +62,18 @@ def main() -> None:
         try:
             # Expanded pools can exceed the income API's 200 requests/minute quota.
             time.sleep(0.35)
-            financials = load_financials(
+            financials = retry(lambda: load_financials(
                 pro,
                 candidate["ts_code"],
                 today.strftime("%Y%m%d"),
-            )
+            ), candidate["symbol"] + "/income")
             if financials is not None and all(value > 0 for value in financials["annual_net_profit"].values()):
                 annual_profitable_count += 1
                 latest_profit = financials["latest_report"]["net_profit"]
                 if latest_profit is not None and latest_profit >= 0:
                     profitable.append({**candidate, **financials})
         except Exception as exc:  # noqa: BLE001
-            financial_errors.append(error_row(candidate, f"financial: {exc}"))
+            financial_errors.append(error_row(candidate, f"financial: {classify(exc)}"))
 
     history_start = (today - timedelta(days=500)).strftime("%Y%m%d")
     rows: list[dict[str, Any]] = []
@@ -75,14 +81,16 @@ def main() -> None:
 
     for candidate in profitable:
         try:
-            frame = ts.pro_bar(
-                ts_code=candidate["ts_code"],
-                api=pro,
-                adj="qfq",
-                start_date=history_start,
-                end_date=latest_trade_date,
-                fields="ts_code,trade_date,close,high,low,pct_chg",
-            )
+            def read_bars():
+                bars = ts.pro_bar(ts_code=candidate["ts_code"], api=pro, adj="qfq",
+                                  start_date=history_start, end_date=latest_trade_date,
+                                  fields="ts_code,trade_date,close,high,low,pct_chg")
+                if bars is None or bars.empty or str(bars.trade_date.max()) < latest_trade_date:
+                    raise NotReady("Growth quote behind market data")
+                if str(bars.trade_date.max()) > latest_trade_date:
+                    raise ValueError("Growth quote newer than target")
+                return bars
+            frame = retry(read_bars, candidate["symbol"] + "/quotes")
             metrics = build_52w_metrics(frame)
             rows.append(
                 {
@@ -104,7 +112,7 @@ def main() -> None:
                 }
             )
         except Exception as exc:  # noqa: BLE001
-            history_errors.append(error_row(candidate, f"history: {exc}"))
+            history_errors.append(error_row(candidate, f"history: {classify(exc)}"))
 
     if not rows:
         status = "Kept existing growth-market-dashboard.json." if dashboard_exists(OUTPUT_FILE) else "No output written."
@@ -153,21 +161,8 @@ def main() -> None:
 
 
 def get_latest_trade_date(pro: Any, today: date) -> str:
-    calendar = pro.trade_cal(
-        exchange="SSE",
-        start_date=(today - timedelta(days=30)).strftime("%Y%m%d"),
-        end_date=today.strftime("%Y%m%d"),
-        is_open="1",
-        fields="cal_date",
-    )
-    if calendar is None or calendar.empty:
-        raise RuntimeError("No open trading date returned.")
-    open_dates = sorted(calendar["cal_date"].astype(str).tolist(), reverse=True)
-    for trade_date in open_dates:
-        daily = pro.daily_basic(trade_date=trade_date, fields="ts_code")
-        if daily is not None and not daily.empty:
-            return trade_date
-    raise RuntimeError("No recent trade date with daily_basic data returned.")
+    now = datetime.now(BEIJING_TZ)
+    return resolve_trade_date(pro, datetime.combine(today, now.timetz()))
 
 
 def load_candidates(pro: Any, trade_date: str) -> tuple[list[dict[str, Any]], int]:
@@ -180,6 +175,7 @@ def load_candidates(pro: Any, trade_date: str) -> tuple[list[dict[str, Any]], in
         trade_date=trade_date,
         fields="ts_code,trade_date,close,total_mv",
     )
+    check_snapshot(daily, trade_date)
     merged = basic.merge(daily, on="ts_code", how="inner")
     merged = merged.loc[[not listing_risk(row) for row in merged.to_dict('records')]].copy()
     merged["total_mv"] = pd.to_numeric(merged["total_mv"], errors="coerce")

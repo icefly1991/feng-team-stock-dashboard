@@ -13,6 +13,10 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 try:
+    from scripts.trading_session import expected_trade_date, TARGET_ENV
+except ModuleNotFoundError:
+    from trading_session import expected_trade_date, TARGET_ENV
+try:
     from scripts.watchlist_status import is_terminal, QUOTE_FIELDS, valid_date
 except ModuleNotFoundError:
     from watchlist_status import is_terminal, QUOTE_FIELDS, valid_date
@@ -71,18 +75,6 @@ def trading_calendar(now):
             raise RuntimeError("Trading calendar has missing days")
         past += timedelta(days=1)
     return {"days": days, "source": "Tushare trade_cal / SSE", "checked_at": now.isoformat()}
-
-
-def expected_trade_date(calendar, now, *, morning=False):
-    # Morning watchdog checks the preceding civil day, even on weekends/holidays.
-    cutoff = now.date() if not morning and now.hour >= 16 else now.date() - timedelta(days=1)
-    days = calendar["days"]
-    if cutoff.strftime("%Y%m%d") not in days:
-        raise ValueError("Calendar does not cover check date")
-    eligible = [day for day, opened in days.items() if opened == "1" and day <= cutoff.strftime("%Y%m%d")]
-    if not eligible:
-        raise ValueError("No completed trading session in calendar")
-    return max(eligible)
 
 
 def validate_core(name, data, expected):
@@ -165,11 +157,17 @@ def preflight(directory):
         importlib.import_module(name)
     now = datetime.now(TZ)
     calendar = trading_calendar(now)
+    target = expected_trade_date(calendar, now)
+    if os.getenv("PLAN_TARGET", target) != target:
+        raise RuntimeError("Session changed during setup; restart for the new session")
     write_json(directory / "update-context.json", {
-        "started_at": now.isoformat(), "expected_trade_date": expected_trade_date(calendar, now),
+        "started_at": now.isoformat(), "expected_trade_date": target,
         "calendar": calendar,
     })
-    print("Dependency imports, credentials and trading calendar verified")
+    if os.environ.get("GITHUB_ENV"):
+        with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as stream:
+            stream.write(f"{TARGET_ENV}={target}\n")
+    print(f"Dependency imports, credentials and trading calendar verified; target session: {target}")
 
 
 def recheck(directory):
@@ -181,6 +179,13 @@ def recheck(directory):
     context["calendar"] = calendar
     write_json(directory / "update-context.json", context)
     print("Saved artifact trading date is still current")
+
+
+def check_watchlist(directory):
+    context = json.loads((directory / "update-context.json").read_text(encoding="utf-8"))
+    data = json.loads((directory / "dashboard.json").read_text(encoding="utf-8"))
+    validate_core("dashboard.json", data, context["expected_trade_date"])
+    print(f"Watchlist matches target session: {context['expected_trade_date']}")
 
 
 def seal(directory, run_id):
@@ -238,6 +243,9 @@ def seal(directory, run_id):
     })
     # Do not publish internal build context.
     (directory / "update-context.json").unlink()
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            output.write(f"trade_date={expected}\n")
     print(f"Validated all pages and chart assets for {expected}; release {run_id}")
 
 
@@ -253,6 +261,8 @@ def check_online(base_url, expected, run_id=None):
         raise ValueError("Missing valid publication manifest")
     if run_id and manifest.get("run_id") != run_id:
         raise ValueError("Published release is not the current workflow run")
+    if run_id and manifest.get("trade_date") != expected:
+        raise ValueError(f"Published trade date differs from build target {expected}")
     if not expected <= manifest.get("trade_date", "") <= datetime.now(TZ).strftime("%Y%m%d"):
         raise ValueError(f"Published trade date {manifest.get('trade_date')} is older than {expected} or in the future")
     for name in CORE + AUX:
@@ -281,10 +291,17 @@ def fetch_bytes(url):
             time.sleep(2 ** attempt)
 
 
+def monitor_summary(message):
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+            summary.write(message + "\n")
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=("preflight", "recheck", "seal", "verify", "monitor"))
+    parser.add_argument("mode", choices=("preflight", "recheck", "check-watchlist", "seal", "verify", "monitor"))
     parser.add_argument("--directory", type=Path, default=ROOT / "public/data")
+    parser.add_argument("--trade-date", help="Expected date from the sealed build")
     parser.add_argument("--base-url", default="https://icefly1991.github.io/feng-team-stock-dashboard/")
     parser.add_argument("--run-id", default=os.environ.get("GITHUB_RUN_ID", "local") + "." + os.environ.get("GITHUB_RUN_ATTEMPT", "1"))
     parser.add_argument("--report", type=Path, default=ROOT / ".cache-update-health.local/report.json")
@@ -294,32 +311,49 @@ def main():
             preflight(args.directory)
         elif args.mode == "recheck":
             recheck(args.directory)
+        elif args.mode == "check-watchlist":
+            check_watchlist(args.directory)
         elif args.mode == "seal":
             seal(args.directory, args.run_id)
         else:
             if args.mode == "verify":
                 # Verify this exact release, using its build-time target even across midnight.
-                manifest = request_json(f"{args.base_url.rstrip('/')}/data/update-health.json?health={time.time_ns()}")
-                expected = manifest.get("trade_date", "")
+                expected = args.trade_date
+                if not expected:
+                    manifest = request_json(f"{args.base_url.rstrip('/')}/data/update-health.json?health={time.time_ns()}")
+                    expected = manifest.get("trade_date", "")
                 if not expected:
                     raise ValueError("Missing published trade date")
             else:
                 now = datetime.now(TZ)
-                expected = expected_trade_date(trading_calendar(now), now, morning=True)
+                calendar = trading_calendar(now)
+                expected = expected_trade_date(calendar, now, morning=True)
             result = check_online(args.base_url, expected, args.run_id if args.mode == "verify" else None)
+            if args.mode == "monitor" and (calendar["days"].get(result["trade_date"]) != "1"
+                                           or result["trade_date"] > expected_trade_date(calendar, now)):
+                raise ValueError("Published trade date is not a completed trading session")
             warnings = result.get("warnings") or []
             if args.mode == "monitor" and warnings:
+                monitor_summary(f"**局部缺失** · 行情 {result['trade_date']} 已达标，七个文件校验通过。"
+                                f"共有 {len(warnings)} 条缺失记录，详见日志。无需仅因此重发整站。")
                 detail = f"行情日期已更新至 {result['trade_date']}，存在局部数据缺失，请核查：\n" + "\n".join(warnings)
-                write_json(args.report, {"ok": False, "detail": detail})
+                write_json(args.report, {"ok": True, "level": "warning", "detail": detail})
                 print(detail)
-                raise SystemExit(1)
-            write_json(args.report, {"ok": True, "detail": f"Online release {result['run_id']}, trade date {result['trade_date']}; expected >= {expected}"})
+                print(f"::warning::Published release has {len(warnings)} documented gaps")
+                return
+            write_json(args.report, {"ok": True, "level": "healthy", "detail": f"Online release {result['run_id']}, trade date {result['trade_date']}; expected >= {expected}"})
             print("Published data verified")
+            if args.mode == "monitor":
+                monitor_summary(f"**正常** · 行情 {result['trade_date']}，七个文件校验通过。")
     except Exception as exc:
         # Errors above are controlled messages; no API response/token is logged.
         detail = str(exc).replace(os.environ.get("TUSHARE_TOKEN") or "\0", "[redacted]")
-        write_json(args.report, {"ok": False, "detail": f"{args.mode}: {type(exc).__name__}: {detail}"})
+        write_json(args.report, {"ok": False, "level": "critical", "detail": f"{args.mode}: {type(exc).__name__}: {detail}"})
         print(f"Update health check failed: {detail}")
+        if args.mode == "monitor":
+            monitor_summary("**线上行情日期异常** · 核对预期交易日及最近发布记录。"
+                            if detail.startswith("Published trade date") else
+                            "**线上校验未通过** · 请检查交易日历、网络、发布清单和文件完整性。")
         if os.environ.get("GITHUB_ACTIONS") == "true":
             annotation = detail.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
             print(f"::error title=Update health check failed::{annotation}")
